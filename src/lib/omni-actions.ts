@@ -3,7 +3,7 @@
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { handleServerError, revalidateAll } from "@/lib/server-utils";
-import { ensurePrimaryAccount } from "@/lib/accounts";
+import { recordTransactionForUser } from "@/lib/finance-service";
 
 export async function createProject(formData: FormData) {
   try {
@@ -70,18 +70,14 @@ export async function createTransaction(formData: FormData) {
     if (Number.isNaN(amountInput) || amountInput <= 0) return { error: "Invalid amount" };
 
     const user = await getCurrentUser();
-    const account = await ensurePrimaryAccount(user.id);
     const amount = type === "income" ? Math.abs(amountInput) : -Math.abs(amountInput);
 
-    await db.transaction.create({
-      data: {
-        accountId: account.id,
-        userId: user.id,
-        amount,
-        description,
-        category: category || "General",
-        isPending,
-      },
+    await recordTransactionForUser({
+      userId: user.id,
+      amount,
+      description,
+      category: category || "General",
+      isPending,
     });
 
     revalidateAll();

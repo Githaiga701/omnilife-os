@@ -7,43 +7,39 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
 import { StudyTimer } from "@/components/learning/study-timer";
-import { 
-  createLearningPath, updateUnitProgress, 
-  toggleAssignment, addJournalEntry 
-} from "@/app/actions/learning";
+import { UnitProgress } from "@/components/learning/unit-progress";
+import { createLearningPath, toggleAssignment, addJournalEntry } from "@/app/actions/learning";
+import { getStudyMinutesForUser } from "@/lib/learning-service";
 import { BookOpen, Clock } from "lucide-react";
-import type { Assignment, JournalEntry, LearningPath, StudySession, Unit } from "@prisma/client";
 
-type UnitWithAssignments = Unit & { assignments: Assignment[] };
-type LearningPathWithUnits = LearningPath & { units: UnitWithAssignments[] };
+function formatMinutes(totalMins: number) {
+  return `${Math.floor(totalMins / 60)}h ${totalMins % 60}m`;
+}
 
 export default async function LearningPage() {
   const user = await getCurrentUser();
 
-  const learningPaths = (await db.learningPath.findMany({
-    where: { userId: user.id },
-    include: {
-      units: { 
-        orderBy: { order: "asc" },
-        include: { assignments: true }
+  const [learningPaths, unlinkedJournals, studyMinutes] = await Promise.all([
+    db.learningPath.findMany({
+      where: { userId: user.id },
+      include: {
+        units: {
+          orderBy: { order: "asc" },
+          include: { assignments: true },
+        },
+        journalEntries: { orderBy: { date: "desc" }, take: 3 },
       },
-    },
-    orderBy: { createdAt: "desc" },
-  })) as LearningPathWithUnits[];
-
-  const journals = (await db.journalEntry.findMany({
-    where: { userId: user.id },
-    orderBy: { date: "desc" },
-    take: 3,
-  }).catch(() => [])) as JournalEntry[];
-
-  const studySessions = (await db.studySession.findMany({
-    where: { userId: user.id },
-  })) as StudySession[];
-
-  const totalMins = studySessions.reduce((sum, log) => sum + log.duration, 0);
+      orderBy: { createdAt: "desc" },
+    }),
+    // Entries written before journals were linked to a path.
+    db.journalEntry.findMany({
+      where: { userId: user.id, learningPathId: null },
+      orderBy: { date: "desc" },
+      take: 3,
+    }),
+    getStudyMinutesForUser(user.id),
+  ]);
 
   return (
     <PageShell
@@ -58,7 +54,7 @@ export default async function LearningPage() {
             <Clock className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{Math.floor(totalMins / 60)}h {totalMins % 60}m</div>
+            <div className="text-2xl font-bold">{formatMinutes(studyMinutes.total)}</div>
           </CardContent>
         </Card>
       </div>
@@ -85,18 +81,21 @@ export default async function LearningPage() {
         )}
 
         {learningPaths.map((path) => {
-          const avgProgress = path.units.length > 0 
-            ? Math.round((path.units.filter(u => u.completed).length / path.units.length) * 100)
-            : 0;
+          const pathMinutes = studyMinutes.byPath.get(path.id) ?? 0;
 
           return (
             <Card key={path.id} className="overflow-hidden">
               <CardHeader className="bg-muted/50">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <CardTitle className="text-lg sm:text-xl">{path.title}</CardTitle>
-                  <Badge variant="secondary" className="w-fit">{avgProgress}% Complete</Badge>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="w-fit gap-1">
+                      <Clock className="h-3 w-3" /> {formatMinutes(pathMinutes)} studied
+                    </Badge>
+                    <Badge variant="secondary" className="w-fit">{path.progress}% Complete</Badge>
+                  </div>
                 </div>
-                <Progress value={avgProgress} className="h-2 mt-2" />
+                <Progress value={path.progress} className="h-2 mt-2" />
               </CardHeader>
               
               <CardContent className="grid md:grid-cols-2 gap-6 pt-6">
@@ -107,19 +106,7 @@ export default async function LearningPage() {
                     </h3>
                     <div className="space-y-3">
                       {path.units.map((unit) => (
-                        <div key={unit.id} className="flex items-center gap-2">
-                          <Checkbox 
-                            id={unit.id}
-                            checked={unit.completed}
-                            onCheckedChange={(checked) => updateUnitProgress(unit.id, !!checked)}
-                          />
-                          <label 
-                            htmlFor={unit.id} 
-                            className={`flex-1 text-sm ${unit.completed ? "line-through text-muted-foreground" : ""}`}
-                          >
-                            {unit.title}
-                          </label>
-                        </div>
+                        <UnitProgress key={unit.id} unitId={unit.id} title={unit.title} progress={unit.progress} />
                       ))}
                     </div>
                   </div>
@@ -163,7 +150,10 @@ export default async function LearningPage() {
                   <div>
                     <h3 className="font-semibold mb-3">Recent Journal Entries</h3>
                     <div className="space-y-3 mb-4">
-                      {journals.map((j) => (
+                      {path.journalEntries.length === 0 && (
+                        <p className="text-sm text-muted-foreground">No entries for this path yet.</p>
+                      )}
+                      {path.journalEntries.map((j) => (
                         <div key={j.id} className="p-3 bg-muted rounded-md text-sm">
                           <p className="text-muted-foreground text-xs mb-1">
                             {new Date(j.date).toLocaleDateString()}
@@ -173,7 +163,7 @@ export default async function LearningPage() {
                       ))}
                     </div>
                     <form action={addJournalEntry.bind(null, path.id)} className="space-y-2">
-                      <Textarea name="content" placeholder="What did you learn today? Any breakthroughs?" rows={3} />
+                      <Textarea name="content" placeholder="What did you learn today? Any breakthroughs?" rows={3} required />
                       <Button type="submit" variant="outline" className="w-full">Save Journal Entry</Button>
                     </form>
                   </div>
@@ -182,6 +172,22 @@ export default async function LearningPage() {
             </Card>
           );
         })}
+
+        {unlinkedJournals.length > 0 && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Earlier journal entries</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {unlinkedJournals.map((j) => (
+                <div key={j.id} className="p-3 bg-muted rounded-md text-sm">
+                  <p className="text-muted-foreground text-xs mb-1">{new Date(j.date).toLocaleDateString()}</p>
+                  <p>{j.content}</p>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
       </div>
     </PageShell>
   );

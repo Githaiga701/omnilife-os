@@ -58,7 +58,27 @@ Open http://localhost:3000 and create an account. Row-level security policies fo
 | `npm run build` / `npm start` | Production build and server |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | TypeScript, no emit |
+| `npm test` | Unit tests; service tests too when `TEST_DATABASE_URL` is set |
 | `npm run db:check` | Test that `DATABASE_URL` / `DIRECT_URL` accept connections |
+
+## Tests
+
+Service tests (finances, learning) run against a real Postgres database named by `TEST_DATABASE_URL`. They empty every table first, so point it at a throwaway database, never your real one. Without it, only the pure unit tests run.
+
+```bash
+DATABASE_URL="postgresql://postgres@localhost:5432/omnilife_test" npx prisma migrate deploy
+```
+
+```bash
+TEST_DATABASE_URL="postgresql://postgres@localhost:5432/omnilife_test" npm test
+```
+
+## How money and progress work
+
+- Amounts are stored as `DECIMAL(14,2)`. Do arithmetic with the helpers in `src/lib/money.ts`, not plain numbers.
+- Marking a bill paid or logging an income payment records a ledger transaction and updates the account balance, unless you untick the option. Paying a recurring bill creates the next one.
+- Each unit has a 0–100% progress; a learning path's progress is the average of its units. Study sessions and journal entries belong to a learning path.
+- All of this lives in `src/lib/finance-service.ts` and `src/lib/learning-service.ts`, which both the pages and the AI tools use.
 
 ## Scheduled jobs
 

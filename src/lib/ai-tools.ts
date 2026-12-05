@@ -1,73 +1,93 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import type { Assignment, Bill, IncomeEntry, LearningPath, Unit } from "@prisma/client";
 import {
   createBillForUser,
   createIncomeEntryForUser,
   logIncomePaymentForUser,
   markBillPaidForUser,
 } from "@/lib/finance-service";
+import {
+  addJournalEntryForUser,
+  getStudyMinutesForUser,
+  logStudySessionForUser,
+  setUnitProgressForUser,
+} from "@/lib/learning-service";
+import { formatMoney, moneyToNumber, toMoney } from "@/lib/money";
 
-type UnitWithAssignments = Unit & { assignments: Assignment[] };
-type LearningPathWithUnits = LearningPath & { units: UnitWithAssignments[] };
+const MAX_AMOUNT = 999_999_999;
+
+function failure(action: string, e: unknown) {
+  return { error: `Failed to ${action}: ${e instanceof Error ? e.message : "Unknown error"}` };
+}
+
+function parseDate(value: string): Date | null {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
 
 /**
  * Builds the AI tool set bound to one authenticated user. The caller is
  * responsible for authenticating; every tool reads and writes only that
- * user's records.
+ * user's records, through the same services the UI uses.
  */
 export function createOmniTools(userId: string) {
   return {
     getLearningPaths: tool({
-      description: "Retrieve all active learning paths, their units, progress, and assignments for the current user. Use this before making any learning-related changes.",
+      description: "Retrieve all learning paths with their progress (0-100), total minutes studied, units (each with progress 0-100) and assignments. Use this before making any learning-related changes.",
       inputSchema: z.object({}),
       execute: async () => {
         try {
-          const paths = (await db.learningPath.findMany({
-            where: { userId },
-            include: {
-              units: {
-                orderBy: { order: "asc" },
-                include: { assignments: true },
+          const [paths, minutes] = await Promise.all([
+            db.learningPath.findMany({
+              where: { userId },
+              include: {
+                units: {
+                  orderBy: { order: "asc" },
+                  include: { assignments: true },
+                },
               },
-            },
-          })) as LearningPathWithUnits[];
+            }),
+            getStudyMinutesForUser(userId),
+          ]);
           return paths.map(p => ({
             id: p.id,
             title: p.title,
+            progress: p.progress,
+            minutesStudied: minutes.byPath.get(p.id) ?? 0,
             units: p.units.map(u => ({
               id: u.id,
               title: u.title,
-              completed: u.completed,
+              progress: u.progress,
               assignments: u.assignments.map(a => ({ id: a.id, title: a.title, dueDate: a.dueDate, status: a.status })),
             })),
           }));
         } catch (e) {
-          return { error: `Failed to fetch learning paths: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("fetch learning paths", e);
         }
       },
     }),
 
     getBills: tool({
-      description: "Retrieve all bills (payables) for the current user, including unpaid, overdue, and paid bills. Bills past due with UNPAID status are shown as OVERDUE. Use this before making any finance-related changes.",
+      description: "Retrieve all bills (payables) for the current user, including unpaid, overdue, and paid bills. Use this before making any finance-related changes.",
       inputSchema: z.object({}),
       execute: async () => {
         try {
-          const bills = (await db.bill.findMany({
+          const bills = await db.bill.findMany({
             where: { userId },
             orderBy: { dueDate: "asc" },
-          })) as Bill[];
+          });
           return bills.map(b => ({
             id: b.id,
             name: b.title,
-            amount: b.amount,
+            amount: moneyToNumber(b.amount),
             status: b.status,
             dueDate: b.dueDate,
             isRecurring: b.isRecurring,
+            frequency: b.frequency,
           }));
         } catch (e) {
-          return { error: `Failed to fetch bills: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("fetch bills", e);
         }
       },
     }),
@@ -77,20 +97,21 @@ export function createOmniTools(userId: string) {
       inputSchema: z.object({}),
       execute: async () => {
         try {
-          const incomes = (await db.incomeEntry.findMany({
+          const incomes = await db.incomeEntry.findMany({
             where: { userId },
             orderBy: { dueDate: "asc" },
-          })) as IncomeEntry[];
+          });
           return incomes.map(i => ({
             id: i.id,
             sourceName: i.sourceName,
-            totalAmount: i.totalAmount,
-            amountPaid: i.amountPaid,
+            totalAmount: moneyToNumber(i.totalAmount),
+            amountPaid: moneyToNumber(i.amountPaid),
+            remaining: toMoney(i.totalAmount).minus(toMoney(i.amountPaid)).toNumber(),
             status: i.status,
             dueDate: i.dueDate,
           }));
         } catch (e) {
-          return { error: `Failed to fetch income entries: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("fetch income entries", e);
         }
       },
     }),
@@ -99,28 +120,20 @@ export function createOmniTools(userId: string) {
       description: "Log a study session for a specific learning path. Use when the user mentions studying, spending time learning, or doing a pomodoro session.",
       inputSchema: z.object({
         learningPathId: z.string().describe("The ID of the learning path being studied"),
-        durationMins: z.number().positive().max(1440).describe("Duration of the study session in minutes (max 1440)"),
+        durationMins: z.number().int().positive().max(1440).describe("Duration of the study session in whole minutes (max 1440)"),
         notes: z.string().max(5000).optional().describe("Optional notes about what was studied"),
       }),
       execute: async ({ learningPathId, durationMins, notes }) => {
         try {
-          const path = await db.learningPath.findUnique({ where: { id: learningPathId } });
-          if (!path || path.userId !== userId) {
-            return { error: "Learning path not found or access denied" };
-          }
-          const session = await db.studySession.create({
-            data: {
-              userId,
-              subject: path.title,
-              duration: durationMins,
-              notes: notes || null,
-              startTime: new Date(),
-              endTime: new Date(),
-            },
+          const { session, learningPath } = await logStudySessionForUser({
+            userId,
+            learningPathId,
+            durationMins,
+            notes,
           });
-          return { success: true, message: `Logged ${durationMins} minutes of study time for ${path.title}.`, sessionId: session.id };
+          return { success: true, message: `Logged ${durationMins} minutes of study time for ${learningPath.title}.`, sessionId: session.id };
         } catch (e) {
-          return { error: `Failed to log study session: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("log study session", e);
         }
       },
     }),
@@ -146,33 +159,26 @@ export function createOmniTools(userId: string) {
           });
           return { success: true, message: `Assignment set to ${status}.` };
         } catch (e) {
-          return { error: `Failed to update assignment: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("update assignment", e);
         }
       },
     }),
 
     updateUnitProgress: tool({
-      description: "Update the progress (completed status) of a specific unit within a learning path.",
+      description: "Set how far along a unit is, from 0 to 100 percent. Use 100 when the user finished a unit and 0 to reset it. The learning path's overall progress is recalculated automatically.",
       inputSchema: z.object({
         unitId: z.string().describe("The ID of the unit to update"),
-        completed: z.boolean().describe("Whether the unit is completed"),
+        progress: z.number().int().min(0).max(100).describe("Progress percentage, 0-100"),
       }),
-      execute: async ({ unitId, completed }) => {
+      execute: async ({ unitId, progress }) => {
         try {
-          const unit = await db.unit.findUnique({
-            where: { id: unitId },
-            include: { learningPath: true },
-          });
-          if (!unit || unit.learningPath.userId !== userId) {
-            return { error: "Unit not found or access denied" };
-          }
-          await db.unit.update({
-            where: { id: unitId },
-            data: { completed },
-          });
-          return { success: true, message: `Unit updated to ${completed ? "completed" : "incomplete"}.` };
+          const { unit, learningPath, pathProgress } = await setUnitProgressForUser({ userId, unitId, progress });
+          return {
+            success: true,
+            message: `${unit.title} is now ${unit.progress}% complete. ${learningPath.title} is ${pathProgress}% complete overall.`,
+          };
         } catch (e) {
-          return { error: `Failed to update unit: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("update unit", e);
         }
       },
     }),
@@ -183,31 +189,29 @@ export function createOmniTools(userId: string) {
         learningPathId: z.string().describe("The ID of the learning path"),
         content: z.string().min(1).max(10000).describe("The journal entry text"),
       }),
-      execute: async ({ content }) => {
+      execute: async ({ learningPathId, content }) => {
         try {
-          await db.journalEntry.create({
-            data: { userId, content },
-          });
-          return { success: true, message: "Journal entry saved." };
+          const { learningPath } = await addJournalEntryForUser({ userId, learningPathId, content });
+          return { success: true, message: `Journal entry saved to ${learningPath.title}.` };
         } catch (e) {
-          return { error: `Failed to save journal entry: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("save journal entry", e);
         }
       },
     }),
 
     createBill: tool({
-      description: "Create a new bill or financial obligation. Use when the user mentions a new expense, bill, rent, subscription, or payment they owe.",
+      description: "Create a new bill or financial obligation. Use when the user mentions a new expense, bill, rent, subscription, or payment they owe. Recurring bills automatically get their next bill created when paid.",
       inputSchema: z.object({
         name: z.string().min(1).max(200).describe("Name of the bill (e.g., 'Apartment Rent')"),
-        amount: z.number().positive().finite().describe("Amount due in dollars"),
+        amount: z.number().positive().max(MAX_AMOUNT).describe("Amount due in dollars"),
         dueDate: z.string().describe("Due date in ISO format (YYYY-MM-DD)"),
         isRecurring: z.boolean().optional().default(false).describe("Whether this bill repeats"),
         frequency: z.enum(["ONE_TIME", "WEEKLY", "MONTHLY", "YEARLY"]).optional().default("ONE_TIME"),
       }),
       execute: async ({ name, amount, dueDate, isRecurring, frequency }) => {
         try {
-          const due = new Date(dueDate);
-          if (isNaN(due.getTime())) return { error: "Invalid due date" };
+          const due = parseDate(dueDate);
+          if (!due) return { error: "Invalid due date" };
 
           const bill = await createBillForUser({
             userId,
@@ -217,31 +221,33 @@ export function createOmniTools(userId: string) {
             isRecurring: isRecurring || false,
             frequency: frequency || "ONE_TIME",
           });
-          return { success: true, message: `Bill '${name}' for $${amount} created.`, billId: bill.id };
+          return { success: true, message: `Bill '${name}' for ${formatMoney(bill.amount)} created.`, billId: bill.id };
         } catch (e) {
-          return { error: `Failed to create bill: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("create bill", e);
         }
       },
     }),
 
     markBillAsPaid: tool({
-      description: "Mark an existing bill as PAID. Optionally create a linked transaction in the ledger. Use when the user says they paid a bill.",
+      description: "Mark an existing bill as PAID. By default the payment is recorded in the ledger and deducted from the account balance. For a recurring bill, the next bill is created automatically. Use when the user says they paid a bill.",
       inputSchema: z.object({
         billId: z.string().describe("The ID of the bill to mark as paid"),
-        createTransaction: z.boolean().optional().default(true).describe("Whether to auto-create a ledger transaction for this payment"),
+        createTransaction: z.boolean().optional().default(true).describe("Record the payment in the ledger and deduct it from the balance"),
       }),
       execute: async ({ billId, createTransaction }) => {
         try {
-          const { bill } = await markBillPaidForUser({
+          const { bill, transaction, nextBill } = await markBillPaidForUser({
             userId,
             billId,
             createTransaction: createTransaction ?? true,
-            ensureAccountForTransaction: true,
           });
 
-          return { success: true, message: `Bill '${bill.title}' marked as PAID${createTransaction ? " and transaction logged" : ""}.` };
+          const parts = [`Bill '${bill.title}' marked as PAID.`];
+          if (transaction) parts.push(`${formatMoney(bill.amount)} deducted from the balance.`);
+          if (nextBill) parts.push(`Next bill created, due ${nextBill.dueDate.toISOString().slice(0, 10)}.`);
+          return { success: true, message: parts.join(" ") };
         } catch (e) {
-          return { error: `Failed to mark bill as paid: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("mark bill as paid", e);
         }
       },
     }),
@@ -250,13 +256,13 @@ export function createOmniTools(userId: string) {
       description: "Create a new expected income entry (receivable). Use when the user mentions a new client, freelance job, salary, or money owed to them.",
       inputSchema: z.object({
         sourceName: z.string().min(1).max(200).describe("Source of income (e.g., 'Client A - Website')"),
-        totalAmount: z.number().positive().finite().describe("Total expected amount in dollars"),
+        totalAmount: z.number().positive().max(MAX_AMOUNT).describe("Total expected amount in dollars"),
         dueDate: z.string().describe("Expected payment date in ISO format (YYYY-MM-DD)"),
       }),
       execute: async ({ sourceName, totalAmount, dueDate }) => {
         try {
-          const due = new Date(dueDate);
-          if (isNaN(due.getTime())) return { error: "Invalid due date" };
+          const due = parseDate(dueDate);
+          if (!due) return { error: "Invalid due date" };
 
           const income = await createIncomeEntryForUser({
             userId,
@@ -264,30 +270,35 @@ export function createOmniTools(userId: string) {
             totalAmount,
             dueDate: due,
           });
-          return { success: true, message: `Income entry '${sourceName}' for $${totalAmount} created.`, incomeId: income.id };
+          return { success: true, message: `Income entry '${sourceName}' for ${formatMoney(income.totalAmount)} created.`, incomeId: income.id };
         } catch (e) {
-          return { error: `Failed to create income entry: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("create income entry", e);
         }
       },
     }),
 
     logIncomePayment: tool({
-      description: "Log a partial or full payment received for an income entry. Use when the user says they received money from a client or source.",
+      description: "Log a partial or full payment received for an income entry. By default the payment is recorded in the ledger and added to the account balance. Use when the user says they received money from a client or source.",
       inputSchema: z.object({
         incomeId: z.string().describe("The ID of the income entry"),
-        amount: z.number().positive().finite().describe("The amount received in this payment"),
+        amount: z.number().positive().max(MAX_AMOUNT).describe("The amount received in this payment"),
+        createTransaction: z.boolean().optional().default(true).describe("Record the payment in the ledger and add it to the balance"),
       }),
-      execute: async ({ incomeId, amount }) => {
+      execute: async ({ incomeId, amount, createTransaction }) => {
         try {
           const { income, amountPaid, status } = await logIncomePaymentForUser({
             userId,
             incomeId,
             amount,
+            createTransaction: createTransaction ?? true,
           });
 
-          return { success: true, message: `Logged $${amount} payment. Total paid: $${amountPaid}/${income.totalAmount}. Status: ${status}` };
+          return {
+            success: true,
+            message: `Logged ${formatMoney(amount)} from ${income.sourceName}. Total paid: ${formatMoney(amountPaid)} of ${formatMoney(income.totalAmount)}. Status: ${status}`,
+          };
         } catch (e) {
-          return { error: `Failed to log payment: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("log payment", e);
         }
       },
     }),
@@ -305,7 +316,7 @@ export function createOmniTools(userId: string) {
           });
           return { success: true, message: `Project '${title}' created.`, projectId: project.id };
         } catch (e) {
-          return { error: `Failed to create project: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("create project", e);
         }
       },
     }),
@@ -320,9 +331,9 @@ export function createOmniTools(userId: string) {
       }),
       execute: async ({ title, startTime, endTime, location }) => {
         try {
-          const start = new Date(startTime);
-          const end = new Date(endTime);
-          if (isNaN(start.getTime()) || isNaN(end.getTime())) return { error: "Invalid date" };
+          const start = parseDate(startTime);
+          const end = parseDate(endTime);
+          if (!start || !end) return { error: "Invalid date" };
 
           const event = await db.calendarEvent.create({
             data: {
@@ -335,7 +346,7 @@ export function createOmniTools(userId: string) {
           });
           return { success: true, message: `Calendar event '${title}' created.`, eventId: event.id };
         } catch (e) {
-          return { error: `Failed to create event: ${e instanceof Error ? e.message : "Unknown error"}` };
+          return failure("create event", e);
         }
       },
     }),

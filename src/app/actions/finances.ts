@@ -1,7 +1,7 @@
 "use server";
 
 import { getCurrentUser } from "@/lib/auth";
-import { BillSchema, IncomeEntrySchema, safeParse } from "@/lib/validation";
+import { BillSchema, IncomeEntrySchema, PaymentSchema, safeParse } from "@/lib/validation";
 import { revalidateAll, handleServerError } from "@/lib/server-utils";
 import {
   createBillForUser,
@@ -78,7 +78,6 @@ export async function markBillAsPaid(formData: FormData) {
       userId: user.id,
       billId,
       createTransaction,
-      ensureAccountForTransaction: true,
     });
 
     revalidateAll();
@@ -91,16 +90,17 @@ export async function markBillAsPaid(formData: FormData) {
 export async function logIncomePayment(formData: FormData) {
   try {
     const user = await getCurrentUser();
-    const incomeId = formData.get("incomeId") as string;
-    const newPayment = parseFloat(formData.get("newPayment") as string);
-
-    if (!incomeId) throw new Error("Income ID is required");
-    if (isNaN(newPayment) || newPayment <= 0) throw new Error("Invalid payment amount");
+    const parsed = safeParse(PaymentSchema, {
+      incomeId: formData.get("incomeId"),
+      amount: parseFloat(formData.get("newPayment") as string),
+    });
+    if (!parsed.success) throw new Error(parsed.error);
 
     await logIncomePaymentForUser({
       userId: user.id,
-      incomeId,
-      amount: newPayment,
+      incomeId: parsed.data.incomeId,
+      amount: parsed.data.amount,
+      createTransaction: formData.get("createTransaction") === "on",
     });
 
     revalidateAll();

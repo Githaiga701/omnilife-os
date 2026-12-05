@@ -2,27 +2,21 @@
 
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { LearningPathSchema, JournalEntrySchema, StudySessionSchema, AssignmentStatusSchema, safeParse } from "@/lib/validation";
+import {
+  LearningPathSchema,
+  JournalEntrySchema,
+  StudySessionSchema,
+  UnitProgressSchema,
+  AssignmentStatusSchema,
+  safeParse,
+} from "@/lib/validation";
 import { revalidateAll, handleServerError } from "@/lib/server-utils";
-
-async function verifyPathOwnership(pathId: string, userId: string) {
-  const path = await db.learningPath.findUnique({ where: { id: pathId } });
-  if (!path || path.userId !== userId) {
-    throw new Error("Learning path not found or access denied");
-  }
-  return path;
-}
-
-async function verifyUnitOwnership(unitId: string, userId: string) {
-  const unit = await db.unit.findUnique({
-    where: { id: unitId },
-    include: { learningPath: true },
-  });
-  if (!unit || unit.learningPath.userId !== userId) {
-    throw new Error("Unit not found or access denied");
-  }
-  return unit;
-}
+import {
+  addJournalEntryForUser,
+  createLearningPathForUser,
+  logStudySessionForUser,
+  setUnitProgressForUser,
+} from "@/lib/learning-service";
 
 async function verifyAssignmentOwnership(assignmentId: string, userId: string) {
   const assignment = await db.assignment.findUnique({
@@ -43,19 +37,7 @@ export async function createLearningPath(formData: FormData) {
     });
     if (!parsed.success) throw new Error(parsed.error);
 
-    await db.learningPath.create({
-      data: {
-        userId: user.id,
-        title: parsed.data.title,
-        units: {
-          create: [
-            { title: "Unit 1: Introduction", order: 1 },
-            { title: "Unit 2: Core Concepts", order: 2 },
-          ],
-        },
-      },
-    });
-
+    await createLearningPathForUser(user.id, parsed.data.title);
     revalidateAll();
   } catch (e) {
     handleServerError(e, "createLearningPath");
@@ -63,17 +45,20 @@ export async function createLearningPath(formData: FormData) {
   }
 }
 
-export async function updateUnitProgress(unitId: string, completed: boolean) {
+/** Sets a unit's progress (0-100); the learning path's progress is recalculated. */
+export async function updateUnitProgress(unitId: string, progress: number) {
   try {
     const user = await getCurrentUser();
-    await verifyUnitOwnership(unitId, user.id);
+    const parsed = safeParse(UnitProgressSchema, { progress });
+    if (!parsed.success) throw new Error(parsed.error);
 
-    await db.unit.update({
-      where: { id: unitId },
-      data: { completed },
+    const { pathProgress } = await setUnitProgressForUser({
+      userId: user.id,
+      unitId,
+      progress: parsed.data.progress,
     });
     revalidateAll();
-    return { success: true as const };
+    return { success: true as const, pathProgress };
   } catch (e) {
     return handleServerError(e, "updateUnitProgress");
   }
@@ -101,15 +86,15 @@ export async function toggleAssignment(assignmentId: string, status: string) {
 export async function addJournalEntry(learningPathId: string, formData: FormData) {
   try {
     const user = await getCurrentUser();
-    await verifyPathOwnership(learningPathId, user.id);
-
     const parsed = safeParse(JournalEntrySchema, {
       content: formData.get("content"),
     });
     if (!parsed.success) throw new Error(parsed.error);
 
-    await db.journalEntry.create({
-      data: { userId: user.id, content: parsed.data.content },
+    await addJournalEntryForUser({
+      userId: user.id,
+      learningPathId,
+      content: parsed.data.content,
     });
     revalidateAll();
   } catch (e) {
@@ -118,23 +103,17 @@ export async function addJournalEntry(learningPathId: string, formData: FormData
   }
 }
 
-export async function logStudySession(learningPathId: string, durationMins: number, notes: string, subject: string) {
+export async function logStudySession(learningPathId: string, durationMins: number, notes: string) {
   try {
     const user = await getCurrentUser();
-    await verifyPathOwnership(learningPathId, user.id);
-
-    const parsed = safeParse(StudySessionSchema, { durationMins, notes, subject });
+    const parsed = safeParse(StudySessionSchema, { durationMins, notes });
     if (!parsed.success) throw new Error(parsed.error);
 
-    await db.studySession.create({
-      data: {
-        userId: user.id,
-        subject: parsed.data.subject,
-        duration: parsed.data.durationMins,
-        notes: parsed.data.notes || null,
-        startTime: new Date(),
-        endTime: new Date(),
-      },
+    await logStudySessionForUser({
+      userId: user.id,
+      learningPathId,
+      durationMins: parsed.data.durationMins,
+      notes: parsed.data.notes,
     });
     revalidateAll();
     return { success: true as const };
