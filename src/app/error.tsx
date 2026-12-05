@@ -13,7 +13,7 @@ export default function Error({
   console.error("[Page Error]", error);
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[60vh] text-center px-4">
+    <div className="flex flex-col items-center justify-center min-h-[60dvh] text-center px-4">
       <AlertTriangle className="h-12 w-12 text-red-400 mb-4" />
       <h1 className="text-xl font-semibold mb-2">Something went wrong</h1>
       <p className="text-sm text-muted-foreground max-w-md mb-6">

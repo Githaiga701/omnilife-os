@@ -24,9 +24,16 @@ import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatMoney, sumMoney, toMoney } from "@/lib/money";
 import { averageProgress } from "@/lib/learning-service";
+import { FormNotice } from "@/components/auth/auth-card";
+import { getAuthNotice } from "@/lib/auth-routes";
 
-export default async function Home() {
+export default async function Home({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   const user = await getCurrentUser();
+  const notice = getAuthNotice((await searchParams).notice);
 
   const [
     projects, accounts, bills, incomes, events,
@@ -102,6 +109,7 @@ export default async function Home() {
       title="Dashboard"
       description="Your command center — a live overview of work, money, learning, and system health."
     >
+      {notice && <FormNotice kind={notice.kind}>{notice.text}</FormNotice>}
       {/* Hero — Readiness + Primary Metric */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PremiumCard glowColor="primary" className="sm:col-span-2 xl:col-span-2 flex flex-col justify-between">

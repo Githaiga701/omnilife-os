@@ -1,18 +1,19 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-
-// Routes that authenticate themselves (cron jobs use CRON_SECRET), so the
-// session check below must not redirect them.
-const selfAuthenticatedPrefixes = ["/api/cron/"];
-const publicRoutes = ["/login", "/signup", "/auth/confirm"];
+import {
+  GUEST_ONLY_ROUTES,
+  OPEN_ROUTES,
+  SELF_AUTHENTICATED_PREFIXES,
+  matchesRoute,
+} from "@/lib/auth-routes";
 
 export async function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-  if (selfAuthenticatedPrefixes.some((prefix) => pathname.startsWith(prefix))) {
+  const { pathname, search } = request.nextUrl;
+  if (SELF_AUTHENTICATED_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
     return NextResponse.next({ request });
   }
 
-  const supabaseResponse = NextResponse.next({ request });
+  let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -23,38 +24,65 @@ export async function proxy(request: NextRequest) {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) => {
-            request.cookies.set(name, value);
-            supabaseResponse.cookies.set(name, value, options);
-          });
+          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+          supabaseResponse = NextResponse.next({ request });
+          cookiesToSet.forEach(({ name, value, options }) =>
+            supabaseResponse.cookies.set(name, value, options),
+          );
         },
       },
-    }
+    },
   );
 
+  // Refreshes the session cookie when needed. Do not put code between
+  // createServerClient and getUser.
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const isPublicRoute = publicRoutes.some((route) => pathname.startsWith(route));
-
-  if (!user && pathname.startsWith("/api/")) {
-    return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  // Emailed links (confirmation, password reset, email change) must work
+  // whether or not someone is already signed in.
+  if (matchesRoute(pathname, OPEN_ROUTES)) {
+    return supabaseResponse;
   }
 
-  if (!user && !isPublicRoute) {
+  const isGuestOnly = matchesRoute(pathname, GUEST_ONLY_ROUTES);
+
+  if (!user) {
+    if (isGuestOnly) return supabaseResponse;
+
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+    }
+
     const url = request.nextUrl.clone();
-    url.pathname = "/login";
-    return NextResponse.redirect(url);
+    url.search = "";
+    if (pathname === "/reset-password") {
+      // Reached without the session a reset link creates.
+      url.pathname = "/forgot-password";
+      url.searchParams.set("error", "reset_session_missing");
+    } else {
+      url.pathname = "/login";
+      if (pathname !== "/") url.searchParams.set("next", `${pathname}${search}`);
+    }
+    return redirectWithCookies(url, supabaseResponse);
   }
 
-  if (user && isPublicRoute) {
+  if (isGuestOnly) {
     const url = request.nextUrl.clone();
     url.pathname = "/";
-    return NextResponse.redirect(url);
+    url.search = "";
+    return redirectWithCookies(url, supabaseResponse);
   }
 
   return supabaseResponse;
+}
+
+/** Redirects while keeping any session cookies Supabase just refreshed. */
+function redirectWithCookies(url: URL, from: NextResponse) {
+  const response = NextResponse.redirect(url);
+  from.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
+  return response;
 }
 
 export const config = {
