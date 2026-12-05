@@ -1,18 +1,12 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { isCronAuthorized } from "@/lib/cron-auth";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
-function isAuthorized(req: Request) {
-  const auth = req.headers.get("authorization");
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return true;
-  return auth === `Bearer ${secret}`;
-}
-
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

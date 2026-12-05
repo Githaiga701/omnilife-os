@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { PageShell } from "@/components/layout/page-shell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import { DollarSign, TrendingUp, AlertCircle, CheckCircle2 } from "lucide-react"
 import type { Bill, IncomeEntry } from "@prisma/client";
 
 export default async function FinancesPage() {
-  const user = await getMockUser();
+  const user = await getCurrentUser();
 
   const bills = (await db.bill.findMany({
     where: { userId: user.id },

@@ -3,11 +3,10 @@ export const APP_ROUTES = {
   finances: "/finances",
   learning: "/learning",
   projects: "/projects",
+  calendar: "/calendar",
+  events: "/events",
+  skills: "/skills",
+  hobbies: "/hobbies",
 } as const;
 
-export const REVALIDATE_ALL_ROUTES = [
-  APP_ROUTES.dashboard,
-  APP_ROUTES.finances,
-  APP_ROUTES.learning,
-  APP_ROUTES.projects,
-] as const;
+export const REVALIDATE_ALL_ROUTES = Object.values(APP_ROUTES);

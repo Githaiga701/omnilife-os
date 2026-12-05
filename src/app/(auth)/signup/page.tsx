@@ -42,6 +42,9 @@ export default function SignupPage() {
             {state?.error && (
               <p className="text-sm text-destructive">{state.error}</p>
             )}
+            {state?.message && (
+              <p className="text-sm text-muted-foreground">{state.message}</p>
+            )}
             <Button type="submit" className="w-full" disabled={pending}>
               {pending ? "Creating account..." : "Create Account"}
             </Button>

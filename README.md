@@ -1,55 +1,80 @@
 # OmniLife OS
 
-Personal operating system dashboard built with Next.js, React, Prisma, and shadcn-style UI primitives. Current workflows cover a dashboard shell, project tracking, finance transaction capture, and placeholder sections for calendar, events, skills, hobbies, and settings.
+A personal operating system: one dashboard for learning, finances, projects, calendar, events, skills and hobbies, with an AI command bar (⌘K / Ctrl+K) that turns plain sentences ("I paid rent and studied React for 2 hours") into database changes.
 
-## Requirements
+## Stack
 
-- Node.js compatible with Next.js 16
-- npm
-- Optional: PostgreSQL database URL for persistent Prisma data
-
-The app includes a local fallback database client so it can build and render without `DATABASE_URL`. Server actions that create records require a configured database to persist data.
+- Next.js 16 (App Router, `src/proxy.ts` for session checks), React 19, TypeScript
+- Tailwind CSS 4 with shadcn-style primitives
+- Supabase Auth and Supabase Postgres, accessed through Prisma 7 (`@prisma/adapter-pg`)
+- AI SDK v7, using an OpenAI-compatible endpoint (NVIDIA-hosted `z-ai/glm-5.1` by default)
 
 ## Setup
 
 ```bash
 npm install
+```
+
+Create `.env.local`:
+
+```bash
+# Database (Supabase Postgres)
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/DATABASE"
+DIRECT_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE"   # optional, used by db:check
+
+# Supabase Auth
+NEXT_PUBLIC_SUPABASE_URL="https://YOUR-PROJECT.supabase.co"
+NEXT_PUBLIC_SUPABASE_ANON_KEY="..."
+NEXT_PUBLIC_SITE_URL="http://localhost:3000"   # used in confirmation emails
+
+# AI chat
+NVIDIA_API_KEY="..."   # or OPENAI_API_KEY
+
+# Cron endpoints refuse every request unless this is set
+CRON_SECRET="a-long-random-string"
+```
+
+Apply the schema, check the connection, and start the app:
+
+```bash
+npx prisma migrate deploy
+```
+
+```bash
+npm run db:check
+```
+
+```bash
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
-
-For persistence, create `.env.local` with:
-
-```bash
-DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/DATABASE"
-NEXT_PUBLIC_SITE_URL="https://your-app.example.com"
-OMNILIFE_DEFAULT_EMAIL="you@example.com"
-```
-
-Then generate Prisma artifacts and apply schema changes with the Prisma workflow used for your environment.
+Open http://localhost:3000 and create an account. Row-level security policies for Supabase are in `supabase/rls-policies.sql`.
 
 ## Scripts
 
-```bash
-npm run dev
-npm run lint
-npm run build
-npm run start
-```
+| Script | What it does |
+| --- | --- |
+| `npm run dev` | Start the dev server |
+| `npm run build` / `npm start` | Production build and server |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript, no emit |
+| `npm run db:check` | Test that `DATABASE_URL` / `DIRECT_URL` accept connections |
 
-## Key Paths
+## Scheduled jobs
 
-- `src/app/` - route pages and global styles.
-- `src/components/layout/` - app shell, sidebar, and command palette.
-- `src/components/ui/` - reusable UI primitives.
-- `src/lib/db.ts` - Prisma client with build-safe fallback.
-- `src/lib/omni-actions.ts` - server actions for projects and finance entries.
-- `prisma/schema.prisma` - current data model.
+`vercel.json` schedules two cron routes (times are UTC). Vercel sends `Authorization: Bearer $CRON_SECRET` automatically.
 
-## Validation
+- `/api/cron/daily-rollover`: marks unpaid bills past their due date as `OVERDUE`.
+- `/api/cron/morning-briefing`: returns today's bills, assignments and overdue totals.
 
-```bash
-npm run lint
-npm run build
-```
+## Key paths
+
+- `src/app/` — pages, server actions (`src/app/actions/`), API routes
+- `src/app/api/chat/route.ts` — AI chat endpoint (streams UI messages, multi-step tool use)
+- `src/lib/ai-tools.ts` — the tools the AI can call, bound to the signed-in user
+- `src/lib/auth.ts` — `getCurrentUser()` / `getCurrentUserOrNull()`
+- `src/lib/db.ts` — Prisma client
+- `src/proxy.ts` — redirects signed-out visitors to `/login`; API routes get a 401
+- `src/components/layout/ai-command-bar.tsx` — the AI command bar
+- `prisma/schema.prisma` — data model
+- `docs/` — architecture notes and user journeys

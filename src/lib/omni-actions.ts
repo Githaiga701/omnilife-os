@@ -1,40 +1,9 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
-import { handleServerError } from "@/lib/server-utils";
+import { getCurrentUser } from "@/lib/auth";
+import { handleServerError, revalidateAll } from "@/lib/server-utils";
 import { ensurePrimaryAccount } from "@/lib/accounts";
-import { APP_ROUTES } from "@/lib/app-routes";
-
-async function ensureDefaultUser() {
-  const user = await getMockUser();
-  if (user.id === "local-user") {
-    return db.user.create({
-      data: { email: "demo@omnilife.com", name: "OmniLife Demo User" },
-    });
-  }
-
-  // Migrate any records orphaned under a duplicate user from the old
-  // ensureDefaultUser implementation that used OMNILIFE_DEFAULT_EMAIL.
-  const orphans = await db.user.findMany({
-    where: { id: { not: user.id } },
-  });
-  for (const orphan of orphans) {
-    await db.project.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.bill.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.incomeEntry.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.calendarEvent.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.learningPath.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.studySession.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.journalEntry.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.transaction.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.account.updateMany({ where: { userId: orphan.id }, data: { userId: user.id } });
-    await db.user.delete({ where: { id: orphan.id } });
-  }
-
-  return user;
-}
 
 export async function createProject(formData: FormData) {
   try {
@@ -45,7 +14,7 @@ export async function createProject(formData: FormData) {
     if (!title) throw new Error("Project title is required");
     if (title.length > 200) throw new Error("Title too long (max 200 chars)");
 
-    const user = await ensureDefaultUser();
+    const user = await getCurrentUser();
 
     await db.project.create({
       data: {
@@ -56,8 +25,7 @@ export async function createProject(formData: FormData) {
       },
     });
 
-    revalidatePath(APP_ROUTES.projects);
-    revalidatePath(APP_ROUTES.dashboard);
+    revalidateAll();
   } catch (e) {
     handleServerError(e, "createProject");
     throw e;
@@ -74,7 +42,7 @@ export async function updateProjectStatus(formData: FormData) {
     const validStatuses = ["ACTIVE", "PAUSED", "COMPLETED"];
     if (!validStatuses.includes(status)) throw new Error("Invalid status");
 
-    const user = await ensureDefaultUser();
+    const user = await getCurrentUser();
     const project = await db.project.findUnique({ where: { id: projectId } });
     if (!project || project.userId !== user.id) throw new Error("Project not found or access denied");
 
@@ -83,8 +51,7 @@ export async function updateProjectStatus(formData: FormData) {
       data: { status },
     });
 
-    revalidatePath(APP_ROUTES.projects);
-    revalidatePath(APP_ROUTES.dashboard);
+    revalidateAll();
   } catch (e) {
     handleServerError(e, "updateProjectStatus");
     throw e;
@@ -102,7 +69,7 @@ export async function createTransaction(formData: FormData) {
     if (!description) return { error: "Description is required" };
     if (Number.isNaN(amountInput) || amountInput <= 0) return { error: "Invalid amount" };
 
-    const user = await ensureDefaultUser();
+    const user = await getCurrentUser();
     const account = await ensurePrimaryAccount(user.id);
     const amount = type === "income" ? Math.abs(amountInput) : -Math.abs(amountInput);
 
@@ -117,7 +84,7 @@ export async function createTransaction(formData: FormData) {
       },
     });
 
-    revalidatePath(APP_ROUTES.finances);
+    revalidateAll();
     return { success: true };
   } catch (e) {
     return handleServerError(e, "createTransaction");

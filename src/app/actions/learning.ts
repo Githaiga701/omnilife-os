@@ -1,7 +1,7 @@
 "use server";
 
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { LearningPathSchema, JournalEntrySchema, StudySessionSchema, AssignmentStatusSchema, safeParse } from "@/lib/validation";
 import { revalidateAll, handleServerError } from "@/lib/server-utils";
 
@@ -37,7 +37,7 @@ async function verifyAssignmentOwnership(assignmentId: string, userId: string) {
 
 export async function createLearningPath(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const parsed = safeParse(LearningPathSchema, {
       title: formData.get("title"),
     });
@@ -65,7 +65,7 @@ export async function createLearningPath(formData: FormData) {
 
 export async function updateUnitProgress(unitId: string, completed: boolean) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     await verifyUnitOwnership(unitId, user.id);
 
     await db.unit.update({
@@ -81,7 +81,7 @@ export async function updateUnitProgress(unitId: string, completed: boolean) {
 
 export async function toggleAssignment(assignmentId: string, status: string) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     await verifyAssignmentOwnership(assignmentId, user.id);
 
     const parsed = AssignmentStatusSchema.safeParse(status);
@@ -100,7 +100,7 @@ export async function toggleAssignment(assignmentId: string, status: string) {
 
 export async function addJournalEntry(learningPathId: string, formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     await verifyPathOwnership(learningPathId, user.id);
 
     const parsed = safeParse(JournalEntrySchema, {
@@ -120,7 +120,7 @@ export async function addJournalEntry(learningPathId: string, formData: FormData
 
 export async function logStudySession(learningPathId: string, durationMins: number, notes: string, subject: string) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     await verifyPathOwnership(learningPathId, user.id);
 
     const parsed = safeParse(StudySessionSchema, { durationMins, notes, subject });

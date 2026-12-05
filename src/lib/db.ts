@@ -20,14 +20,19 @@ function isDatabaseConfigured() {
   return Boolean(url && !url.includes("[YOUR-PASSWORD]"));
 }
 
+const localUser = { id: "local-user", email: "omnilife@local", name: "OmniLife User", createdAt: new Date(0) };
+
 function createFallbackDb(): DbClient {
   return {
     user: {
-      findFirst: async () => ({ id: "local-user", email: "omnilife@local", name: "OmniLife User" }),
-      create: async () => ({ id: "local-user", email: "demo@omnilife.com", name: "OmniLife Demo User" }),
+      findFirst: async () => localUser,
+      findUnique: async () => localUser,
+      upsert: async () => localUser,
+      create: async () => localUser,
     },
     project: {
       findMany: async () => [],
+      findUnique: async () => null,
       create: async () => null,
       update: async () => null,
     },

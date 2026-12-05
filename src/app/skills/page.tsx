@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { PageShell } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +9,7 @@ import { Brain, ChartNoAxesColumnIncreasing, GraduationCap, Target } from "lucid
 import type { Skill } from "@prisma/client";
 
 export default async function SkillsPage() {
-  const user = await getMockUser();
+  const user = await getCurrentUser();
   const skills = (await db.skill.findMany({
     where: { userId: user.id },
     orderBy: { level: "desc" },

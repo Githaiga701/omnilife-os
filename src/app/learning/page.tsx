@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { PageShell } from "@/components/layout/page-shell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ type UnitWithAssignments = Unit & { assignments: Assignment[] };
 type LearningPathWithUnits = LearningPath & { units: UnitWithAssignments[] };
 
 export default async function LearningPage() {
-  const user = await getMockUser();
+  const user = await getCurrentUser();
 
   const learningPaths = (await db.learningPath.findMany({
     where: { userId: user.id },
