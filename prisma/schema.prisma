@@ -25,21 +25,21 @@ enum IncomeStatus {
 }
 
 model User {
-  id              String           @id @default(cuid())
-  email           String           @unique
-  name            String?
-  createdAt       DateTime         @default(now())
-  projects        Project[]
-  transactions    Transaction[]
-  accounts        Account[]
-  events          CalendarEvent[]
-  skills          Skill[]
-  learningPaths   LearningPath[]
-  bills           Bill[]
-  incomeEntries   IncomeEntry[]
-  journalEntries  JournalEntry[]
-  studySessions   StudySession[]
-  hobbies         Hobby[]
+  id             String          @id @default(cuid())
+  email          String          @unique
+  name           String?
+  createdAt      DateTime        @default(now())
+  projects       Project[]
+  transactions   Transaction[]
+  accounts       Account[]
+  events         CalendarEvent[]
+  skills         Skill[]
+  learningPaths  LearningPath[]
+  bills          Bill[]
+  incomeEntries  IncomeEntry[]
+  journalEntries JournalEntry[]
+  studySessions  StudySession[]
+  hobbies        Hobby[]
 }
 
 model Project {
@@ -52,6 +52,8 @@ model Project {
   createdAt   DateTime @default(now())
 
   tasks Task[]
+
+  @@index([userId])
 }
 
 model Task {
@@ -69,8 +71,10 @@ model Account {
   user         User          @relation(fields: [userId], references: [id])
   name         String
   type         String
-  balance      Float         @default(0.0)
+  balance      Decimal       @default(0) @db.Decimal(14, 2)
   transactions Transaction[]
+
+  @@index([userId])
 }
 
 model Transaction {
@@ -79,13 +83,19 @@ model Transaction {
   account     Account  @relation(fields: [accountId], references: [id])
   userId      String
   user        User     @relation(fields: [userId], references: [id])
-  amount      Float
+  amount      Decimal  @db.Decimal(14, 2)
   description String
   category    String?
   isPending   Boolean  @default(false)
   date        DateTime @default(now())
 
-  bill Bill?
+  bill          Bill?
+  incomeEntryId String?
+  incomeEntry   IncomeEntry? @relation(fields: [incomeEntryId], references: [id], onDelete: SetNull)
+
+  @@index([userId, date])
+  @@index([accountId])
+  @@index([incomeEntryId])
 }
 
 model CalendarEvent {
@@ -98,6 +108,8 @@ model CalendarEvent {
   endTime     DateTime
   location    String?
   type        String   @default("CALENDAR")
+
+  @@index([userId, startTime])
 }
 
 model Skill {
@@ -116,22 +128,31 @@ model LearningPath {
   user        User     @relation(fields: [userId], references: [id])
   title       String
   description String?
+  /// Average of its units' progress (0-100), kept in sync by the learning service.
   progress    Int      @default(0)
   createdAt   DateTime @default(now())
 
-  units      Unit[]
+  units          Unit[]
+  studySessions  StudySession[]
+  journalEntries JournalEntry[]
+
+  @@index([userId])
 }
 
 model Unit {
-  id             String      @id @default(cuid())
+  id             String       @id @default(cuid())
   learningPathId String
   learningPath   LearningPath @relation(fields: [learningPathId], references: [id])
   title          String
   description    String?
   order          Int
-  completed      Boolean   @default(false)
+  /// 0-100. `completed` mirrors `progress == 100`.
+  progress       Int          @default(0)
+  completed      Boolean      @default(false)
 
   assignments Assignment[]
+
+  @@index([learningPathId])
 }
 
 model Assignment {
@@ -141,6 +162,9 @@ model Assignment {
   title   String
   status  AssignmentStatus @default(PENDING)
   dueDate DateTime?
+
+  @@index([unitId])
+  @@index([status, dueDate])
 }
 
 enum BillFrequency {
@@ -151,30 +175,41 @@ enum BillFrequency {
 }
 
 model Bill {
-  id            String        @id @default(cuid())
-  userId        String
-  user          User          @relation(fields: [userId], references: [id])
-  title         String
-  amount        Float
-  dueDate       DateTime
-  status        BillStatus    @default(UNPAID)
-  isRecurring   Boolean       @default(false)
-  frequency     BillFrequency @default(ONE_TIME)
-  transactionId String?       @unique
-  transaction   Transaction? @relation(fields: [transactionId], references: [id])
-  createdAt     DateTime      @default(now())
+  id             String        @id @default(cuid())
+  userId         String
+  user           User          @relation(fields: [userId], references: [id])
+  title          String
+  amount         Decimal       @db.Decimal(14, 2)
+  dueDate        DateTime
+  status         BillStatus    @default(UNPAID)
+  isRecurring    Boolean       @default(false)
+  frequency      BillFrequency @default(ONE_TIME)
+  transactionId  String?       @unique
+  transaction    Transaction?  @relation(fields: [transactionId], references: [id])
+  /// The bill this one was generated from when a recurring bill was paid.
+  previousBillId String?       @unique
+  previousBill   Bill?         @relation("BillRecurrence", fields: [previousBillId], references: [id], onDelete: SetNull)
+  nextBill       Bill?         @relation("BillRecurrence")
+  createdAt      DateTime      @default(now())
+
+  @@index([userId, status, dueDate])
+  @@index([status, dueDate])
 }
 
 model IncomeEntry {
-  id          String        @id @default(cuid())
+  id          String       @id @default(cuid())
   userId      String
-  user        User          @relation(fields: [userId], references: [id])
+  user        User         @relation(fields: [userId], references: [id])
   sourceName  String
-  totalAmount Float
-  amountPaid  Float         @default(0)
-  status      IncomeStatus  @default(PENDING)
+  totalAmount Decimal      @db.Decimal(14, 2)
+  amountPaid  Decimal      @default(0) @db.Decimal(14, 2)
+  status      IncomeStatus @default(PENDING)
   dueDate     DateTime?
-  createdAt   DateTime      @default(now())
+  createdAt   DateTime     @default(now())
+
+  transactions Transaction[]
+
+  @@index([userId, status])
 }
 
 model JournalEntry {
@@ -184,17 +219,29 @@ model JournalEntry {
   content String
   mood    String?
   date    DateTime @default(now())
+
+  learningPathId String?
+  learningPath   LearningPath? @relation(fields: [learningPathId], references: [id], onDelete: SetNull)
+
+  @@index([userId, date])
+  @@index([learningPathId, date])
 }
 
 model StudySession {
-  id          String   @id @default(cuid())
-  userId      String
-  user        User     @relation(fields: [userId], references: [id])
-  subject     String
-  duration    Int
-  notes       String?
-  startTime   DateTime
-  endTime     DateTime
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  subject   String
+  duration  Int
+  notes     String?
+  startTime DateTime
+  endTime   DateTime
+
+  learningPathId String?
+  learningPath   LearningPath? @relation(fields: [learningPathId], references: [id], onDelete: SetNull)
+
+  @@index([userId, startTime])
+  @@index([learningPathId])
 }
 
 model Hobby {

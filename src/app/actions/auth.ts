@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { db } from "@/lib/db";
 
-export type AuthResult = { error?: string };
+export type AuthResult = { error?: string; message?: string };
 
 async function getSiteUrl() {
   const explicitSiteUrl =
@@ -39,6 +39,7 @@ export async function signup(_prevState: AuthResult | undefined, formData: FormD
     email,
     password,
     options: {
+      data: { name },
       emailRedirectTo: `${siteUrl}/auth/confirm?next=/login`,
     },
   });
@@ -51,13 +52,22 @@ export async function signup(_prevState: AuthResult | undefined, formData: FormD
     return { error: "Failed to create user" };
   }
 
-  await db.user.create({
-    data: {
-      id: authData.user.id,
-      email,
-      name,
-    },
-  });
+  // Upsert so a retried signup (or a row already created by getCurrentUser) never fails.
+  // If this insert fails anyway, getCurrentUser recreates the row on first sign-in.
+  try {
+    await db.user.upsert({
+      where: { id: authData.user.id },
+      update: { name },
+      create: { id: authData.user.id, email, name },
+    });
+  } catch (error) {
+    console.error("[signup] Failed to create user row:", error);
+  }
+
+  // With email confirmation enabled Supabase returns no session yet.
+  if (!authData.session) {
+    return { message: "Check your email to confirm your account, then sign in." };
+  }
 
   revalidatePath("/", "layout");
   redirect("/");

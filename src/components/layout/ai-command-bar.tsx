@@ -1,8 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport } from "ai";
+import {
+  DefaultChatTransport,
+  getToolOrDynamicToolName,
+  isTextUIPart,
+  isToolUIPart,
+  type UIMessage,
+} from "ai";
 import {
   Dialog,
   DialogContent,
@@ -14,8 +21,8 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
 import { 
-  Sparkles, Send, LoaderCircle, CheckCircle2, 
-  Bot, User, Zap 
+  Sparkles, Send, LoaderCircle, CheckCircle2,
+  Bot, User, Zap, AlertTriangle
 } from "lucide-react";
 
 const toolDisplayNames: Record<string, string> = {
@@ -34,19 +41,26 @@ const toolDisplayNames: Record<string, string> = {
   createCalendarEvent: "📅 Creating calendar event...",
 };
 
-type TextPart = { type: "text"; text: string };
-type ToolUIPart = { type: "tool-ui"; state?: string; toolName?: string };
+type ToolPart = Extract<UIMessage["parts"][number], { toolCallId: string }>;
 
-function isTextPart(part: unknown): part is TextPart {
-  if (typeof part !== "object" || part === null) return false;
-  const candidate = part as { type?: unknown; text?: unknown };
-  return candidate.type === "text" && typeof candidate.text === "string";
+/** Tools report recoverable failures as `{ error }` outputs rather than throwing. */
+function toolFailed(part: ToolPart): boolean {
+  if (part.state === "output-error") return true;
+  if (part.state !== "output-available") return false;
+  const output = part.output;
+  return typeof output === "object" && output !== null && "error" in output;
 }
 
-function isToolUIPart(part: unknown): part is ToolUIPart {
-  if (typeof part !== "object" || part === null) return false;
-  const candidate = part as { type?: unknown };
-  return candidate.type === "tool-ui";
+function hasToolCalls(message: UIMessage): boolean {
+  return message.parts.some((part) => isToolUIPart(part));
+}
+
+function getTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    return "UTC";
+  }
 }
 
 export function AICommandBar() {
@@ -56,9 +70,22 @@ export function AICommandBar() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [input, setInput] = useState("");
 
-  const { messages, sendMessage, status } = useChat({
+  const router = useRouter();
+  const [transport] = useState(
+    () =>
+      new DefaultChatTransport({
+        api: "/api/chat",
+        body: () => ({ timeZone: getTimeZone() }),
+      })
+  );
+
+  const { messages, sendMessage, status, error } = useChat({
     id: "omnilife-chat",
-    transport: new DefaultChatTransport({ api: "/api/chat" }),
+    transport,
+    onFinish: ({ message }) => {
+      // Tools write to the database; refresh server components so pages show the changes.
+      if (hasToolCalls(message)) router.refresh();
+    },
   });
 
   const isLoading = status === "submitted" || status === "streaming";
@@ -189,7 +216,7 @@ export function AICommandBar() {
                       <div className="bg-primary/10 rounded-2xl rounded-tr-sm px-4 py-3 max-w-[85%] sm:max-w-[80%]">
                         <p className="text-sm">
                           {message.parts
-                            .filter(isTextPart)
+                            .filter(isTextUIPart)
                             .map((p) => p.text)
                             .join("")}
                         </p>
@@ -200,35 +227,56 @@ export function AICommandBar() {
 
                   {message.parts.map((part, idx) => {
                     if (isToolUIPart(part)) {
-                      const { state, toolName = "tool" } = part;
+                      const toolName = getToolOrDynamicToolName(part);
                       const displayName = toolDisplayNames[toolName] || `🔧 Running ${toolName}...`;
+                      const failed = toolFailed(part);
+                      const done = !failed && part.state === "output-available";
 
                       return (
                         <div
                           key={idx}
                           className={`flex items-center gap-3 px-4 py-2.5 rounded-lg border text-sm transition-all ${
-                            state === "output-available"
-                              ? "bg-green-500/5 border-green-500/20"
-                              : "bg-muted/50 border-muted animate-pulse"
+                            failed
+                              ? "bg-destructive/5 border-destructive/20"
+                              : done
+                                ? "bg-green-500/5 border-green-500/20"
+                                : "bg-muted/50 border-muted animate-pulse"
                           }`}
                         >
-                          {state === "output-available" ? (
+                          {failed ? (
+                            <AlertTriangle className="h-4 w-4 text-destructive flex-shrink-0" />
+                          ) : done ? (
                             <CheckCircle2 className="h-4 w-4 text-green-500 flex-shrink-0" />
                           ) : (
                             <LoaderCircle className="h-4 w-4 text-purple-400 animate-spin flex-shrink-0" />
                           )}
-                          <span className={state === "output-available" ? "text-green-600 dark:text-green-400" : "text-muted-foreground"}>
+                          <span
+                            className={
+                              failed
+                                ? "text-destructive"
+                                : done
+                                  ? "text-green-600 dark:text-green-400"
+                                  : "text-muted-foreground"
+                            }
+                          >
                             {displayName}
                           </span>
-                          {state === "output-available" && (
-                            <Badge variant="outline" className="ml-auto text-xs border-green-500/30 text-green-600 dark:text-green-400">
-                              Done
+                          {(done || failed) && (
+                            <Badge
+                              variant="outline"
+                              className={`ml-auto text-xs ${
+                                failed
+                                  ? "border-destructive/30 text-destructive"
+                                  : "border-green-500/30 text-green-600 dark:text-green-400"
+                              }`}
+                            >
+                              {failed ? "Failed" : "Done"}
                             </Badge>
                           )}
                         </div>
                       );
                     }
-                    if (isTextPart(part) && message.role === "assistant") {
+                    if (isTextUIPart(part) && message.role === "assistant") {
                       if (!part.text) return null;
                       return (
                         <div key={idx} className="flex items-start gap-3">
@@ -241,9 +289,15 @@ export function AICommandBar() {
                     }
                     return null;
                   })}
-                  <div ref={messagesEndRef} />
                 </div>
               ))}
+              {error && (
+                <div className="flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+                  <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                  <span>{error.message || "Something went wrong. Please try again."}</span>
+                </div>
+              )}
+              <div ref={messagesEndRef} />
             </div>
           </ScrollArea>
 

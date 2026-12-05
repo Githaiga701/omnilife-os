@@ -1,18 +1,13 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { isCronAuthorized } from "@/lib/cron-auth";
+import { sumMoney } from "@/lib/money";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
-function isAuthorized(req: Request) {
-  const auth = req.headers.get("authorization");
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return true;
-  return auth === `Bearer ${secret}`;
-}
-
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -40,7 +35,7 @@ export async function GET(req: Request) {
       where: { status: "OVERDUE" },
     });
 
-    const totalBillsDue = billsDueToday.reduce((sum: number, b: { amount: number }) => sum + b.amount, 0);
+    const totalBillsDue = sumMoney(billsDueToday, (b) => b.amount);
 
     return NextResponse.json({
       success: true,
@@ -54,7 +49,7 @@ export async function GET(req: Request) {
           course: a.unit.learningPath.title,
         })),
         overdueBills: overdueBills.length,
-        overdueAmount: overdueBills.reduce((sum: number, b: { amount: number }) => sum + b.amount, 0),
+        overdueAmount: sumMoney(overdueBills, (b) => b.amount),
       },
     });
   } catch (error) {

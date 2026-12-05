@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { PageShell } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +10,7 @@ import { CalendarClock, MapPin, Trash2 } from "lucide-react";
 import type { CalendarEvent } from "@prisma/client";
 
 export default async function CalendarPage() {
-  const user = await getMockUser();
+  const user = await getCurrentUser();
   const events = (await db.calendarEvent.findMany({
     where: { userId: user.id },
     orderBy: { startTime: "asc" },

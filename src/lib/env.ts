@@ -1,15 +1,18 @@
 export function checkEnv() {
   if (typeof window !== "undefined") return;
 
-  const missing: string[] = [];
+  const missing = [
+    "DATABASE_URL",
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+  ].filter((name) => !process.env[name]);
+
   const warnings: string[] = [];
-
-  if (!process.env.DATABASE_URL) {
-    missing.push("DATABASE_URL");
-  }
-
   if (!process.env.NVIDIA_API_KEY && !process.env.OPENAI_API_KEY) {
     warnings.push("NVIDIA_API_KEY is not set — AI chat will fail");
+  }
+  if (!process.env.CRON_SECRET) {
+    warnings.push("CRON_SECRET is not set — cron endpoints will reject every request");
   }
 
   if (missing.length > 0) {

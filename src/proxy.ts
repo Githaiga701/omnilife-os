@@ -1,7 +1,17 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
+// Routes that authenticate themselves (cron jobs use CRON_SECRET), so the
+// session check below must not redirect them.
+const selfAuthenticatedPrefixes = ["/api/cron/"];
+const publicRoutes = ["/login", "/signup", "/auth/confirm"];
+
 export async function proxy(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+  if (selfAuthenticatedPrefixes.some((prefix) => pathname.startsWith(prefix))) {
+    return NextResponse.next({ request });
+  }
+
   const supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -26,10 +36,11 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const publicRoutes = ["/login", "/signup", "/auth/confirm"];
-  const isPublicRoute = publicRoutes.some((route) =>
-    request.nextUrl.pathname.startsWith(route)
-  );
+  const isPublicRoute = publicRoutes.some((route) => pathname.startsWith(route));
+
+  if (!user && pathname.startsWith("/api/")) {
+    return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  }
 
   if (!user && !isPublicRoute) {
     const url = request.nextUrl.clone();

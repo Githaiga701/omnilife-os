@@ -1,50 +1,49 @@
-import { streamText, type ModelMessage } from "ai";
+import { convertToModelMessages, isStepCount, streamText, type UIMessage } from "ai";
 import { aiModel } from "@/lib/ai-provider";
-import { omniTools } from "@/lib/ai-tools";
+import { createOmniTools } from "@/lib/ai-tools";
+import { getCurrentUserOrNull } from "@/lib/auth";
 
 export const maxDuration = 120;
 
-type ChatPart = { type: string; text?: string };
-type ChatMessage = {
-  id?: unknown;
-  parts?: ChatPart[];
-  [key: string]: unknown;
-};
+/** Upper bound on model/tool round trips for one user message. */
+const MAX_STEPS = 8;
 
-function toModelMessage(msg: ChatMessage): ModelMessage {
-  const { parts } = msg;
-  const rest = { ...msg };
-  delete rest.id;
-  delete rest.parts;
-
-  if (parts) {
-    const textParts = parts.filter((p) => p.type === "text");
-    const nonTextParts = parts.filter((p) => p.type !== "text");
-    if (nonTextParts.length === 0 && textParts.length === 1) {
-      return { ...rest, content: textParts[0].text } as ModelMessage;
-    }
-    return { ...rest, content: parts } as ModelMessage;
-  }
-  return rest as ModelMessage;
+function jsonError(error: string, status: number) {
+  return Response.json({ error }, { status });
 }
 
-export async function POST(req: Request) {
+function resolveTimeZone(value: unknown): string {
+  if (typeof value !== "string" || !value) return "UTC";
   try {
-    const body: unknown = await req.json();
-    const messages = typeof body === "object" && body !== null && "messages" in body
-      ? (body as { messages?: unknown }).messages
-      : undefined;
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return value;
+  } catch {
+    return "UTC";
+  }
+}
 
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return new Response(JSON.stringify({ error: "Messages array is required" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+function describeNow(timeZone: string): string {
+  const now = new Date();
+  const localDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const readable = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(now);
+  return `Right now it is ${readable} in the user's time zone (${timeZone}); today's date is ${localDate}.`;
+}
 
-    const converted = messages.map((message) => toModelMessage(message as ChatMessage));
-
-    const systemPrompt = `You are the AI assistant for OmniLife OS, a personal operating system that manages a user's entire life including learning, finances, projects, and calendar.
+function buildSystemPrompt(timeZone: string) {
+  return `You are the AI assistant for OmniLife OS, a personal operating system that manages a user's entire life including learning, finances, projects, and calendar.
 
 YOUR ROLE:
 - You are autonomous and action-oriented. When the user asks you to do something, USE THE TOOLS to do it immediately. Do not ask for confirmation unless the action is destructive.
@@ -58,9 +57,11 @@ MULTI-TOOL EXECUTION:
 CONTEXT AWARENESS:
 - Before making changes, use the READ tools (getLearningPaths, getBills, getIncomeEntries) to understand the user's current state.
 - When referencing items by name (e.g., "my Spanish course"), first fetch the data to find the correct ID.
+- If a tool returns an error, tell the user plainly what failed. Never claim an action succeeded unless its tool reported success.
 
 DATE HANDLING:
-- Today's date is June 27, 2026. When the user says "next Monday" or "tomorrow", calculate the actual ISO date.
+- ${describeNow(timeZone)}
+- When the user says "next Monday" or "tomorrow", calculate the actual date from today's date.
 - Always use ISO 8601 format (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss) for dates.
 
 RESPONSE STYLE:
@@ -71,20 +72,47 @@ RESPONSE STYLE:
   📅 for calendar events
   📚 for learning updates
 - Keep responses short. The user is busy.`;
+}
+
+export async function POST(req: Request) {
+  const user = await getCurrentUserOrNull().catch((error) => {
+    console.error("[Chat API] auth lookup failed", error);
+    return null;
+  });
+  if (!user) return jsonError("Not authenticated", 401);
+
+  let body: { messages?: unknown; timeZone?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return jsonError("Invalid JSON body", 400);
+  }
+
+  const { messages } = body;
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return jsonError("Messages array is required", 400);
+  }
+
+  try {
+    const tools = createOmniTools(user.id);
+    const modelMessages = await convertToModelMessages(messages as UIMessage[], { tools });
 
     const result = streamText({
       model: aiModel,
-      system: systemPrompt,
-      messages: converted,
-      tools: omniTools,
+      system: buildSystemPrompt(resolveTimeZone(body.timeZone)),
+      messages: modelMessages,
+      tools,
+      stopWhen: isStepCount(MAX_STEPS),
     });
 
-    return result.toTextStreamResponse({ status: 200 });
+    return result.toUIMessageStreamResponse({
+      onError: (error) => {
+        console.error("[Chat API] stream error", error);
+        return "Something went wrong while talking to the AI. Please try again.";
+      },
+    });
   } catch (error) {
     console.error("[Chat API]", error);
-    return new Response(JSON.stringify({ error: "Internal server error" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return jsonError("Internal server error", 500);
   }
 }

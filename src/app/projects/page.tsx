@@ -1,7 +1,7 @@
 import { CheckCircle2, CirclePause, FolderPlus, ListChecks } from "lucide-react";
 import { PageShell } from "@/components/layout/page-shell";
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { createProject, updateProjectStatus } from "@/lib/omni-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +17,7 @@ const statusStyles: Record<string, string> = {
 };
 
 export default async function ProjectsPage() {
-  const user = await getMockUser();
+  const user = await getCurrentUser();
   const projects = (await db.project.findMany({
     where: { userId: user.id },
     orderBy: { createdAt: "desc" },

@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { PageShell } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,7 +12,7 @@ const hobbyIcons: Record<string, LucideIcon> = {
 };
 
 export default async function HobbiesPage() {
-  const user = await getMockUser();
+  const user = await getCurrentUser();
   const hobbies = (await db.hobby.findMany({
     where: { userId: user.id },
     orderBy: { progress: "desc" },

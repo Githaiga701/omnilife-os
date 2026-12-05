@@ -1,13 +1,13 @@
 "use server";
 
 import { db } from "@/lib/db";
-import { getMockUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import { CalendarEventSchema, SkillSchema, HobbySchema, safeParse } from "@/lib/validation";
 import { revalidateAll, handleServerError } from "@/lib/server-utils";
 
 export async function createCalendarEvent(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const parsed = safeParse(CalendarEventSchema, {
       title: formData.get("title"),
       startTime: formData.get("startTime"),
@@ -35,7 +35,7 @@ export async function createCalendarEvent(formData: FormData) {
 
 export async function deleteCalendarEvent(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const id = formData.get("id") as string;
     if (!id) throw new Error("Event ID is required");
 
@@ -52,7 +52,7 @@ export async function deleteCalendarEvent(formData: FormData) {
 
 export async function createSkill(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const parsed = safeParse(SkillSchema, {
       name: formData.get("name"),
       category: formData.get("category"),
@@ -80,7 +80,7 @@ export async function createSkill(formData: FormData) {
 
 export async function updateSkillLevel(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const id = formData.get("id") as string;
     const level = parseInt(formData.get("level") as string);
 
@@ -100,7 +100,7 @@ export async function updateSkillLevel(formData: FormData) {
 
 export async function createHobby(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const parsed = safeParse(HobbySchema, {
       name: formData.get("name"),
       cadence: formData.get("cadence"),
@@ -126,7 +126,7 @@ export async function createHobby(formData: FormData) {
 
 export async function updateHobbyProgress(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const id = formData.get("id") as string;
     const progress = parseInt(formData.get("progress") as string);
 
@@ -146,7 +146,7 @@ export async function updateHobbyProgress(formData: FormData) {
 
 export async function deleteHobby(formData: FormData) {
   try {
-    const user = await getMockUser();
+    const user = await getCurrentUser();
     const id = formData.get("id") as string;
     if (!id) throw new Error("Hobby ID is required");
 

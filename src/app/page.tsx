@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/mock-auth";
+import { getCurrentUser } from "@/lib/auth";
 import Link from "next/link";
 import {
   CalendarDays,
@@ -22,24 +22,8 @@ import { PageShell } from "@/components/layout/page-shell";
 import { PremiumCard } from "@/components/ui/premium-card";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type {
-  Account,
-  Assignment,
-  Bill,
-  CalendarEvent,
-  IncomeEntry,
-  JournalEntry,
-  LearningPath,
-  Project,
-  StudySession,
-  Unit,
-} from "@prisma/client";
-
-type AssignmentWithCourse = Assignment & {
-  unit: Unit & { learningPath: LearningPath };
-};
-
-type LearningPathWithUnits = LearningPath & { units: Unit[] };
+import { formatMoney, sumMoney, toMoney } from "@/lib/money";
+import { averageProgress } from "@/lib/learning-service";
 
 export default async function Home() {
   const user = await getCurrentUser();
@@ -52,7 +36,7 @@ export default async function Home() {
     db.bill.findMany({ where: { userId: user.id }, orderBy: { dueDate: "asc" } }),
     db.incomeEntry.findMany({ where: { userId: user.id } }),
     db.calendarEvent.findMany({ where: { userId: user.id }, orderBy: { startTime: "asc" }, take: 5 }),
-  ])) as [Project[], Account[], Bill[], IncomeEntry[], CalendarEvent[]];
+  ]));
 
   const [studySessions, assignments, learningPaths, journals] = await Promise.all([
     db.studySession.findMany({ where: { userId: user.id } }),
@@ -74,40 +58,34 @@ export default async function Home() {
       orderBy: { date: "desc" },
       take: 3,
     }),
-  ]) as [StudySession[], AssignmentWithCourse[], LearningPathWithUnits[], JournalEntry[]];
+  ]);
 
   const now = new Date();
   const threeDaysFromNow = new Date(now.getTime() + 3 * 86400000);
   const sevenDaysFromNow = new Date(now.getTime() + 7 * 86400000);
 
   const activeProjects = projects.filter(p => p.status === "ACTIVE").length;
-  const totalBalance = accounts.reduce((sum: number, a: { balance: number }) => sum + a.balance, 0);
+  const totalBalance = sumMoney(accounts, (a) => a.balance);
   const unpaidBills = bills.filter(b => b.status !== "PAID");
-  const totalUnpaidBills = unpaidBills.reduce((sum: number, b: { amount: number }) => sum + b.amount, 0);
+  const totalUnpaidBills = sumMoney(unpaidBills, (b) => b.amount);
   const overdueBills = bills.filter(b => b.status === "OVERDUE");
   const billsDueWithin3Days = bills.filter(b => b.status === "UNPAID" && b.dueDate >= now && b.dueDate <= threeDaysFromNow);
   const billsDueWithin7Days = bills.filter(b => b.status === "UNPAID" && b.dueDate > threeDaysFromNow && b.dueDate <= sevenDaysFromNow);
   const assignmentsDueWithin3Days = assignments.filter(a => a.dueDate && a.dueDate >= now && a.dueDate <= threeDaysFromNow);
   const totalStudyMins = studySessions.reduce((sum: number, s: { duration: number }) => sum + s.duration, 0);
   const pendingIncome = incomes.filter(i => i.status !== "PAID");
-  const totalPendingIncome = pendingIncome.reduce((sum: number, i: { totalAmount: number, amountPaid: number }) => sum + (i.totalAmount - i.amountPaid), 0);
+  const totalPendingIncome = sumMoney(pendingIncome, (i) => toMoney(i.totalAmount).minus(toMoney(i.amountPaid)));
   const eventsThisWeek = events.length;
   const notifications = [
-    ...overdueBills.map(b => ({ type: "overdue" as const, module: "finance" as const, message: `"${b.title}" — $${b.amount.toFixed(2)} overdue`, severity: "critical" as const })),
-    ...billsDueWithin3Days.map(b => ({ type: "due-soon" as const, module: "finance" as const, message: `"${b.title}" — $${b.amount.toFixed(2)} due ${new Date(b.dueDate).toLocaleDateString()}`, severity: "warning" as const })),
-    ...billsDueWithin7Days.map(b => ({ type: "upcoming" as const, module: "finance" as const, message: `"${b.title}" — $${b.amount.toFixed(2)} due ${new Date(b.dueDate).toLocaleDateString()}`, severity: "info" as const })),
+    ...overdueBills.map(b => ({ type: "overdue" as const, module: "finance" as const, message: `"${b.title}" — ${formatMoney(b.amount)} overdue`, severity: "critical" as const })),
+    ...billsDueWithin3Days.map(b => ({ type: "due-soon" as const, module: "finance" as const, message: `"${b.title}" — ${formatMoney(b.amount)} due ${new Date(b.dueDate).toLocaleDateString()}`, severity: "warning" as const })),
+    ...billsDueWithin7Days.map(b => ({ type: "upcoming" as const, module: "finance" as const, message: `"${b.title}" — ${formatMoney(b.amount)} due ${new Date(b.dueDate).toLocaleDateString()}`, severity: "info" as const })),
     ...assignmentsDueWithin3Days.map(a => ({ type: "due-soon" as const, module: "learning" as const, message: `"${a.title}" due ${a.dueDate ? new Date(a.dueDate).toLocaleDateString() : ""}`, severity: "warning" as const })),
   ].sort((a, b) => {
     const rank = { critical: 0, warning: 1, info: 2 };
     return rank[a.severity] - rank[b.severity];
   });
-  const totalPathProgress = learningPaths.length > 0
-    ? Math.round(learningPaths.reduce((sum: number, p: { units: { completed: boolean }[] }) => {
-        const completed = p.units.filter((u: { completed: boolean }) => u.completed).length;
-        const total = p.units.length || 1;
-        return sum + (completed / total) * 100;
-      }, 0) / learningPaths.length)
-    : 0;
+  const totalPathProgress = averageProgress(learningPaths);
 
   const readinessScore = (() => {
     const hasBills = unpaidBills.length > 0 ? (1 - unpaidBills.length / Math.max(bills.length, 1)) * 30 : 30;
@@ -173,7 +151,7 @@ export default async function Home() {
 
         {[
           { label: "Active projects", value: activeProjects, sub: `${projects.length} total`, icon: FolderKanban, color: "from-blue-500/20 to-cyan-500/20 ring-blue-500/20 text-blue-400" },
-          { label: "Available balance", value: `$${totalBalance.toFixed(2)}`, sub: `$${totalUnpaidBills.toFixed(2)} in unpaid bills`, icon: CreditCard, color: "from-green-500/20 to-emerald-500/20 ring-green-500/20 text-green-400" },
+          { label: "Available balance", value: formatMoney(totalBalance), sub: `${formatMoney(totalUnpaidBills)} in unpaid bills`, icon: CreditCard, color: "from-green-500/20 to-emerald-500/20 ring-green-500/20 text-green-400" },
           { label: "Course progress", value: `${totalPathProgress}%`, sub: `${learningPaths.length} active paths`, icon: GraduationCap, color: "from-purple-500/20 to-pink-500/20 ring-purple-500/20 text-purple-400" },
         ].map((item) => (
           <PremiumCard key={item.label}>
@@ -249,7 +227,7 @@ export default async function Home() {
                   </div>
                 </div>
                 <span className="w-fit rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-400">
-                  ${overdueBills.reduce((s: number, b: { amount: number }) => s + b.amount, 0).toFixed(2)} overdue
+                  {formatMoney(sumMoney(overdueBills, (b) => b.amount))} overdue
                 </span>
               </div>
             )}
@@ -264,7 +242,7 @@ export default async function Home() {
                   </div>
                 </div>
                 <span className="w-fit rounded-lg border border-border bg-muted px-2.5 py-1 text-xs font-semibold text-muted-foreground">
-                  ${bill.amount.toFixed(2)}
+                  {formatMoney(bill.amount)}
                 </span>
               </div>
             ))}
@@ -319,7 +297,7 @@ export default async function Home() {
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span className="text-muted-foreground">Income</span>
-                <span className="font-medium">${totalPendingIncome.toFixed(2)} pending</span>
+                <span className="font-medium">{formatMoney(totalPendingIncome)} pending</span>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span className="text-muted-foreground">Study sessions</span>
@@ -354,7 +332,7 @@ export default async function Home() {
                 <TrendingUp className="h-4 w-4 inline mr-1" />
                 Cash flow by month
               </p>
-              <h2 className="mt-2 text-xl font-semibold">${totalBalance.toFixed(2)} available</h2>
+              <h2 className="mt-2 text-xl font-semibold">{formatMoney(totalBalance)} available</h2>
             </div>
           </div>
           <div className="mt-6 grid h-28 grid-cols-12 items-end gap-2">
@@ -365,7 +343,7 @@ export default async function Home() {
                   const d = new Date(b.dueDate);
                   return d.getMonth() === m;
                 });
-                monthlyTotals.push(monthBills.reduce((s: number, b: { amount: number }) => s + b.amount, 0));
+                monthlyTotals.push(sumMoney(monthBills, (b) => b.amount));
               }
               const max = Math.max(...monthlyTotals, 1);
               return monthlyTotals.map((total, i) => (
