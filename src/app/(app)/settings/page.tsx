@@ -3,7 +3,7 @@ import { PageShell } from "@/components/layout/page-shell";
 
 const settings = [
   { title: "Notifications", detail: "Daily brief, overdue items, and finance reminders", icon: Bell, enabled: true },
-  { title: "Data source", detail: "Prisma persistence with local fallback", icon: Database, enabled: true },
+  { title: "Data source", detail: "PostgreSQL (Supabase) via Prisma", icon: Database, enabled: true },
   { title: "Access", detail: "Default profile and workspace identity", icon: KeyRound, enabled: false },
   { title: "Appearance", detail: "Dark command-center interface", icon: Palette, enabled: true },
 ];
